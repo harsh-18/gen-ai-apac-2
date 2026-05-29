@@ -1,0 +1,69 @@
+steps:
+  # Step 1: Build the Docker Image
+  - name: 'gcr.io/cloud-builders/docker'
+    args: [
+      'build',
+      '-t', 'asia-docker.pkg.dev/$PROJECT_ID/genai-apac-registry/genai-api:$COMMIT_SHA',
+      '-t', 'asia-docker.pkg.dev/$PROJECT_ID/genai-apac-registry/genai-api:latest',
+      '.'
+    ]
+    id: 'build-image'
+
+  # Step 2: Push the Docker Image to Artifact Registry
+  - name: 'gcr.io/cloud-builders/docker'
+    args: [
+      'push',
+      'asia-docker.pkg.dev/$PROJECT_ID/genai-apac-registry/genai-api:$COMMIT_SHA'
+    ]
+    id: 'push-sha'
+    waitFor: ['build-image']
+
+  - name: 'gcr.io/cloud-builders/docker'
+    args: [
+      'push',
+      'asia-docker.pkg.dev/$PROJECT_ID/genai-apac-registry/genai-api:latest'
+    ]
+    id: 'push-latest'
+    waitFor: ['push-sha']
+
+  # Step 3: Run Automated Pytest Validations (Mock mode verification)
+  - name: 'asia-docker.pkg.dev/$PROJECT_ID/genai-apac-registry/genai-api:latest'
+    entrypoint: 'python'
+    args: ['-m', 'pytest', 'tests/']
+    id: 'run-tests'
+    waitFor: ['push-latest']
+
+  # Step 4: Deploy to Cloud Run (Primary Region: asia-south1 Mumbai)
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'gcloud'
+    args: [
+      'run', 'deploy', 'genai-apac-api-asia-south1',
+      '--image', 'asia-docker.pkg.dev/$PROJECT_ID/genai-apac-registry/genai-api:$COMMIT_SHA',
+      '--region', 'asia-south1',
+      '--platform', 'managed',
+      '--allow-unauthenticated',
+      '--service-account', 'genai-runtime-sa@$PROJECT_ID.iam.gserviceaccount.com'
+    ]
+    id: 'deploy-primary'
+    waitFor: ['run-tests']
+
+  # Step 5: Deploy to Cloud Run (Disaster Recovery Region: asia-southeast1 Singapore)
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    entrypoint: 'gcloud'
+    args: [
+      'run', 'deploy', 'genai-apac-api-asia-southeast1',
+      '--image', 'asia-docker.pkg.dev/$PROJECT_ID/genai-apac-registry/genai-api:$COMMIT_SHA',
+      '--region', 'asia-southeast1',
+      '--platform', 'managed',
+      '--allow-unauthenticated',
+      '--service-account', 'genai-runtime-sa@$PROJECT_ID.iam.gserviceaccount.com'
+    ]
+    id: 'deploy-dr'
+    waitFor: ['deploy-primary']
+
+images:
+  - 'asia-docker.pkg.dev/$PROJECT_ID/genai-apac-registry/genai-api:$COMMIT_SHA'
+  - 'asia-docker.pkg.dev/$PROJECT_ID/genai-apac-registry/genai-api:latest'
+
+options:
+  logging: CLOUD_LOGGING_ONLY
